@@ -1,0 +1,5 @@
+whisper-draft
+Copyright 2026 Max Kuo
+
+The log-mel computation, the timestamp rules and the way a long recording is cut into windows follow
+https://github.com/openai/whisper, Copyright 2022 OpenAI, licensed under the MIT License.

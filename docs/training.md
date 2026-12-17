@@ -1,0 +1,49 @@
+# Training guide
+
+## What it costs
+
+| | Breeze-ASR-25-draft |
+|---|---|
+| Audio | 91 hours, 11,039 training windows of up to 30 seconds |
+| `label` | about 70x real time, 5.4 GB of GPU memory with 8 recordings side by side |
+| `features` | 5 windows per second, 66 GB of disk space (6 MB per window) |
+| `train` | 18,398 steps (10 epochs, batch size 6), 2.5 hours, 3.6 GB of GPU memory |
+
+All on one NVIDIA GeForce RTX 3060 Ti with 8 GB. Put `features` on an SSD: every training step reads 35 MB.
+
+`label` and `features` skip recordings that are done, so an interrupted run can be started again with the same command. `train` starts from the beginning.
+
+Check the setup first. With 3.3 hours of audio and `--epochs 4`, all five steps took 10 minutes. The loss went from 7.4 at step 100 to 6.1 at step 200, as in the full run. Such a short run shows only that everything works: the draft model reached 1.06 to 1.24 tokens per round, which is of no use yet.
+
+## Your data
+
+* **No transcripts are needed, and human transcripts would not help.** The draft model has to predict what Whisper writes, including its mistakes.
+* **Use the kind of audio you will transcribe, in every language you need.** Our first version had 48 hours of Mandarin and 2 hours of English. With 41 more hours of English and more epochs, the tokens per round on held-out English rose by 19 to 27% with 2 guesses, and on Mandarin meetings by 3 to 6%.
+* **One subfolder per corpus.** The last recording of each is held out, and `evaluate` reports every corpus on its own line. A corpus with a single recording is only trained on.
+* **Join short clips with `--join 15`.** This puts the clips of a folder, in name order, into recordings of about 15 minutes. A clip of 5 seconds would fill one sixth of a window, and real recordings do not look like that. Files of 30 seconds or more are never joined.
+* **More than one language:** `--language` is what Whisper is told, so use the value you will use when transcribing. To use different values, run `label` once per language with separate `--audio` folders and the same `--out`.
+* Files with several channels are averaged into one.
+* Check the licenses. Three corpora of the released model are CC BY-SA 4.0, so its weights are too.
+
+## What we learned
+
+Average tokens per round with 5 guesses on four Mandarin meetings that were not trained on. The rows above the last one saw the same 50 hours of audio for 4 epochs, and each design was trained once.
+
+| Design | Parameters | Tokens per round |
+|---|---|---|
+| No training: look up what followed the last tokens earlier in the text | | 1.14–1.19 |
+| 2 blocks that guess 5 tokens at once | 54 M | 2.23–2.93 |
+| 1 block, one guess after the other | 21 M | 2.30–3.12 |
+| 2 blocks, one guess after the other | 41 M | 2.57–3.44 |
+| ... and with three middle layers of Whisper's decoder | 48 M | 2.75–3.67 |
+| ... and with seven middle layers | 54 M | 2.70–3.66 |
+| ... with three middle layers, 10 epochs, 41 more hours of English (released) | 48 M | **3.02–3.92** |
+
+* **Reading the middle of the decoder helps, and three layers are enough.** They cost nothing at run time, because Whisper computes them anyway.
+* **Train longer before you make it bigger.** A third block gained 2 to 4% and makes every guess slower. Ten epochs instead of four gained about the same with no cost at run time.
+* **Use fewer guesses than you train.** More guesses mean more tokens per round, but every guess costs time in the draft model and in Whisper. With one window at a time on an RTX 3060 Ti, 2 and 3 guesses were about equally fast and 1 was slower. With two windows at a time on Apple Silicon, 1 was the best. Measure yours with `whisper-draft try --guesses`.
+* **Timestamps are hard to guess.** They come in steps of 0.02 seconds. In our first version the first guess was right for 71 to 83% of the text tokens and for 46 to 56% of the timestamps.
+
+## How close is this to the released model?
+
+This package is a cleaned-up version of the scripts that trained Breeze-ASR-25-draft, with the same design, loss, schedule and defaults. The file format is identical: `Draft.load` reads the released weights. A rerun gives a close model and not the same file, because the order of the audio and the rounding differ, and because the original run used only the first channel of the AISHELL-4 meetings.

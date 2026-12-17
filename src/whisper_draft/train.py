@@ -1,0 +1,135 @@
+"""Train the draft model on stored states. Whisper is not in memory, so 8 GB of GPU memory is enough."""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+from transformers import WhisperForConditionalGeneration
+
+from whisper_draft.data import IGNORE, Batch, load_batch, split_files
+from whisper_draft.evaluate import report
+from whisper_draft.model import Draft, DraftConfig
+from whisper_draft.teacher import middle_layers
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    """The defaults trained Breeze-ASR-25-draft.
+
+    Args:
+        guesses: Tokens to guess in a row. Train more than you will use; the first guesses do not suffer.
+        decay: The loss of each further guess counts this much of the one before.
+    """
+
+    epochs: int = 10
+    batch_size: int = 6
+    learning_rate: float = 3e-4
+    warmup_steps: int = 200
+    guesses: int = 5
+    decay: float = 0.9
+    blocks: int = 2
+    seed: int = 0
+    log_every: int = 100
+    readers: int = 4
+
+
+def new_draft(base_model: str, blocks: int, guesses: int) -> tuple[Draft, torch.Tensor]:
+    """A draft model that starts from Whisper's last decoder layers, and Whisper's token embedding."""
+    model = WhisperForConditionalGeneration.from_pretrained(base_model, dtype=torch.float32)
+    config = DraftConfig(
+        n_state=model.config.d_model,
+        n_head=model.config.decoder_attention_heads,
+        n_layer=blocks,
+        decoder_layers=middle_layers(model.config.decoder_layers),
+        trained_guess_length=guesses,
+        # config.json is meant to be published, so it does not get the path of a local folder.
+        base_model=Path(base_model).name if Path(base_model).is_dir() else base_model,
+    )
+    draft = Draft(config)
+    draft.start_from(model.model.decoder.layers)
+    return draft, model.get_output_embeddings().weight.detach().clone()
+
+
+def loss_of(draft: Draft, batch: Batch, words: torch.Tensor, decay: float) -> torch.Tensor:
+    outputs = draft(draft.join(batch.states), batch.previous, draft.encode_audio(batch.audio), words)
+    weights = [decay**step for step in range(len(outputs))]
+    total = torch.zeros((), device=words.device)
+    for step, (output, weight) in enumerate(zip(outputs, weights, strict=True)):
+        target = batch.targets[:, :, step]
+        wanted = target != IGNORE
+        if wanted.any():
+            total = total + weight * F.cross_entropy((output[wanted] @ words.T).float(), target[wanted])
+    return total / sum(weights)
+
+
+def train(
+    features: Path,
+    out: Path,
+    base_model: str,
+    config: TrainConfig,
+    device: str = "cuda",
+    log: Callable[[str], None] = print,
+) -> Draft:
+    random.seed(config.seed)
+    torch.manual_seed(config.seed)
+    files, held_out = split_files(features)
+    if len(files) < config.batch_size:
+        raise ValueError(f"{features} has {len(files)} training windows; run `whisper-draft features` first")
+    draft, words = new_draft(base_model, config.blocks, config.guesses)
+    draft, words = draft.to(device), words.to(device)
+    steps = config.epochs * (len(files) // config.batch_size)
+    optimizer = torch.optim.AdamW(
+        draft.parameters(), config.learning_rate, betas=(0.9, 0.98), weight_decay=0.01
+    )
+
+    def rate(step: int) -> float:
+        decay = 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(1.0, step / steps)))
+        return min(1.0, (step + 1) / config.warmup_steps) * decay
+
+    schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, rate)
+    log(f"{len(files)} windows, {steps} steps, held out: { {name: len(v) for name, v in held_out.items()} }")
+    begin, recent = time.monotonic(), 0.0
+    for step, batch in enumerate(_batches(files, config), start=1):
+        with torch.autocast(torch.device(device).type, torch.bfloat16):
+            loss = loss_of(draft, batch.to(device), words, config.decay)
+        loss.backward()  # type: ignore[no-untyped-call]
+        torch.nn.utils.clip_grad_norm_(draft.parameters(), 1.0)
+        optimizer.step()
+        schedule.step()
+        optimizer.zero_grad(set_to_none=True)
+        recent += loss.item()
+        if step % config.log_every == 0:
+            log(
+                f"step {step}/{steps}  loss {recent / config.log_every:.3f}  {time.monotonic() - begin:.0f} s"
+            )
+            recent = 0.0
+    draft.eval()
+    draft.save(out)
+    if held_out:
+        log(report(draft, words, held_out))
+    return draft
+
+
+def _batches(files: Sequence[Path], config: TrainConfig) -> Iterator[Batch]:
+    """Shuffled batches, read ahead in a few threads: the files are large and the GPU should not wait."""
+    with ThreadPoolExecutor(config.readers) as pool:
+        waiting: list[Future[Batch]] = []
+        for _ in range(config.epochs):
+            order = list(files)
+            random.shuffle(order)
+            for first in range(0, len(order) - config.batch_size + 1, config.batch_size):
+                waiting.append(
+                    pool.submit(load_batch, order[first : first + config.batch_size], config.guesses)
+                )
+                if len(waiting) > config.readers + 2:
+                    yield waiting.pop(0).result()
+        while waiting:
+            yield waiting.pop(0).result()
