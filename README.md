@@ -19,7 +19,7 @@ Decoding time of Breeze-ASR-25 on an NVIDIA GeForce RTX 3060 Ti in float16, meas
 
 All 360 windows gave the same tokens with and without the draft model. That is not guaranteed: reading several tokens at once rounds float16 numbers differently, so two choices that are almost tied can swap.
 
-These numbers are for one 30-second window at a time in plain PyTorch, where checking a few more tokens costs almost nothing. In a faster engine or with larger batches the gain is smaller: on Apple Silicon we measured 1.6 to 1.9 times with 2 guesses. The [model card](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft) also shows 1.6 to 1.9 times on the same GPU, because its example script has a slower decoding loop.
+These numbers are for one 30-second window at a time in plain PyTorch, where checking a few more tokens costs almost nothing. In a faster engine or with larger batches the gain is smaller: on Apple Silicon we measured 1.6 to 1.9 times with 2 guesses.
 
 ## Try it
 
