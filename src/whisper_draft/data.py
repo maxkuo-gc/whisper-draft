@@ -11,6 +11,8 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file
 
+from whisper_draft.teacher import done_path
+
 IGNORE = -100
 HELD_OUT_WINDOWS = 40
 
@@ -56,7 +58,8 @@ def split_files(folder: Path) -> tuple[list[Path], dict[str, list[Path]]]:
     for path in sorted(folder.glob("*.safetensors")):
         with safe_open(path, "pt") as file:
             about = file.metadata()
-        recordings[about["corpus"]][about["recording"]].append(path)
+        if done_path(folder, about["recording"]).exists():  # otherwise `features` was interrupted there
+            recordings[about["corpus"]][about["recording"]].append(path)
     train: list[Path] = []
     held_out: dict[str, list[Path]] = {}
     for corpus, by_name in recordings.items():

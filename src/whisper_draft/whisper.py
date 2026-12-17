@@ -9,6 +9,8 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from whisper_draft.errors import InputError
+
 TIMESTAMP_SECONDS = 0.02
 MAX_FIRST_TIMESTAMP = 50  # 1 second; the first segment of a window may not start later
 
@@ -37,12 +39,17 @@ class Ids:
     @classmethod
     def of(cls, model: Any, language: str) -> Ids:
         config = model.generation_config
-        no_timestamps = config.no_timestamps_token_id
+        no_timestamps = getattr(config, "no_timestamps_token_id", None)
+        if no_timestamps is None:
+            raise InputError(
+                "this model has no Whisper generation_config.json; "
+                "copy the file from the model it was fine-tuned from"
+            )
         languages = getattr(config, "lang_to_id", None)
         if not languages:
-            raise ValueError("this is an English-only Whisper model; only multilingual models are supported")
+            raise InputError("this is an English-only Whisper model; only multilingual models are supported")
         if f"<|{language}|>" not in languages:
-            raise ValueError(f"{language!r} is not a language code this model knows")
+            raise InputError(f"{language!r} is not a language code this model knows")
         tasks = config.task_to_id
         specials = {config.decoder_start_token_id, config.prev_sot_token_id, *tasks.values()}
         specials |= {no_timestamps - 1, no_timestamps - 3}  # no-speech, start of language model

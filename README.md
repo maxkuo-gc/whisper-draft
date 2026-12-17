@@ -47,8 +47,8 @@ whisper-draft try test.wav --model $MODEL --draft my-draft --language zh
 
 1. **label** lets Whisper transcribe the recordings from start to end.
 2. **features** stores what the draft model will see: the encoder output and four of the decoder's states for every token.
-3. **train** trains the draft model. Whisper stays frozen and is not even in memory.
-4. **evaluate** counts how many tokens Whisper advances per round, on a recording of each corpus that was not trained on.
+3. **train** trains the draft model. Whisper stays frozen and takes no GPU memory.
+4. **evaluate** counts how many tokens Whisper advances per round, on one recording of each corpus that was not trained on.
 5. **try** measures real decoding.
 
 An NVIDIA GPU with 8 GB is enough for a model of the size of large-v2. The released model took 91 hours of audio, 66 GB of disk space for the features and 2.5 hours of training on an RTX 3060 Ti. [docs/training.md](docs/training.md) covers the data, the time each step takes and what we learned about the design.
@@ -64,9 +64,11 @@ For Breeze-ASR-25 this is 47.5 million parameters, 3% of the size of Breeze.
 `train` writes `model.safetensors` and `config.json`. On Apple Silicon, use `draft.py` from the [MLX version](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft-mlx): it reads the same file under the name `weights.safetensors`.
 
 ```python
+import torch
 from whisper_draft.model import Draft
 
 draft = Draft.load("my-draft", "cuda", torch.float16)
+words = whisper.get_output_embeddings().weight  # whisper: your WhisperForConditionalGeneration
 audio = draft.encode_audio(encoder_output)  # once per 30-second window
 guesses = draft.guess(states, token, 2, audio, words)  # once per round
 ```

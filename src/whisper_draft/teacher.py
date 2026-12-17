@@ -6,6 +6,8 @@ Two passes. `label` transcribes window by window, with the previous text as the 
 
 from __future__ import annotations
 
+import glob
+import hashlib
 import json
 import time
 from collections.abc import Callable, Sequence
@@ -18,6 +20,8 @@ from safetensors.torch import save_file
 from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
 from whisper_draft.audio import WINDOW_FRAMES, Recording, cut_windows, log_mel
+from whisper_draft.errors import InputError
+from whisper_draft.model import public_name
 from whisper_draft.whisper import Choice, Decoder, Ids, Rules
 
 MAX_NEW_TOKENS = 224
@@ -78,8 +82,10 @@ def next_repeat(tokens: Sequence[int], eot: int) -> int | None:
 class Teacher:
     """A Whisper checkpoint that transcribes and shows its states. It is never trained."""
 
-    def __init__(self, model: Any, ids: Ids, filters: Any, to_text: Callable[[list[int]], str]) -> None:
-        self.model, self.ids, self.filters, self.to_text = model, ids, filters, to_text
+    def __init__(
+        self, name: str, model: Any, ids: Ids, filters: Any, to_text: Callable[[list[int]], str]
+    ) -> None:
+        self.name, self.model, self.ids, self.filters, self.to_text = name, model, ids, filters, to_text
         self.decoder = Decoder(model)
         self.device: torch.device = self.decoder.embedding.device
         self.dtype: torch.dtype = self.decoder.embedding.dtype
@@ -95,7 +101,7 @@ class Teacher:
         def to_text(tokens: list[int]) -> str:
             return str(processor.tokenizer.decode(tokens, skip_special_tokens=True))
 
-        return cls(model, Ids.of(model, language), processor.feature_extractor.mel_filters, to_text)
+        return cls(name, model, Ids.of(model, language), processor.feature_extractor.mel_filters, to_text)
 
     def encode(self, mels: torch.Tensor) -> torch.Tensor:
         """Encode window by window: a batch is not faster and needs more memory."""
@@ -164,8 +170,8 @@ class Teacher:
 
         `rows` recordings run side by side. Recordings that already have a file are skipped.
         """
-        out.mkdir(parents=True, exist_ok=True)
-        waiting = [recording for recording in recordings if not label_path(out, recording).exists()]
+        claim(out, self.name)
+        waiting = [recording for recording in recordings if not self._is_labelled(out, recording)]
         log(f"{len(waiting)} of {len(recordings)} recordings to transcribe")
         running: list[_Running] = []
         seconds, begin = 0.0, time.monotonic()
@@ -179,6 +185,20 @@ class Teacher:
                 seconds += item.frames / 100
                 speed = seconds / (time.monotonic() - begin)
                 log(f"{item.recording.name}: {len(item.windows)} windows, {speed:.0f}x real time so far")
+
+    def _is_labelled(self, out: Path, recording: Recording) -> bool:
+        path = label_path(out, recording)
+        if not path.exists():
+            return False
+        known, windows = read_label(path)
+        if known.files != recording.files:
+            raise InputError(
+                f"{path} was made from {known.files[0]} and not from {recording.files[0]}; "
+                "rename one of the audio folders or use another --out"
+            )
+        if windows and tuple(windows[0].prompt[-len(self.ids.start) :]) != self.ids.start:
+            raise InputError(f"{path} was made with another --language; delete it or use another --out")
+        return True
 
     def _open(self, recording: Recording) -> _Running:
         mel = log_mel(recording.read(), self.filters, self.device).half().cpu()
@@ -233,13 +253,17 @@ class Teacher:
         self, labels: Path, out: Path, layers: tuple[int, ...], rows: int = 4, log: Log = print
     ) -> None:
         """Store, for each window, the encoder output and the decoder states at every token Whisper wrote."""
-        out.mkdir(parents=True, exist_ok=True)
+        claim(labels, self.name)
+        claim(out, self.name)
         count, begin = 0, time.monotonic()
         for path in sorted(labels.glob("*.json")):
             recording, windows = read_label(path)
-            done = out / f"{recording.name}.done"
-            if done.exists():
+            done, version = done_path(out, recording.name), hashlib.sha256(path.read_bytes()).hexdigest()
+            if done.exists() and done.read_text() == version:
                 continue
+            done.unlink(missing_ok=True)
+            for old in out.glob(f"{glob.escape(recording.name)}__{'[0-9]' * 5}.safetensors"):
+                old.unlink()  # from an interrupted run or from an older label
             mel = log_mel(recording.read(), self.filters, self.device).half().cpu()
             useful = [(index, window) for index, window in enumerate(windows) if window.tokens]
             for first in range(0, len(useful), rows):
@@ -247,7 +271,7 @@ class Teacher:
                 mels = cut_windows(mel, [w.start for _, w in part], [w.frames for _, w in part])
                 self._store(mels, part, layers, out, recording)
                 count += len(part)
-            done.touch()
+            done.write_text(version)
             log(f"{recording.name}: {count} windows in {time.monotonic() - begin:.0f} s")
 
     def _store(
@@ -281,6 +305,24 @@ class Teacher:
                 out / f"{recording.name}__{index:05d}.safetensors",
                 metadata={"corpus": recording.corpus, "recording": recording.name},
             )
+
+
+def claim(folder: Path, model: str) -> None:
+    """Note which model the files of a folder belong to, and refuse to mix two models."""
+    folder.mkdir(parents=True, exist_ok=True)
+    note, name = folder / "made-with.txt", public_name(model)
+    if not note.exists():
+        note.write_text(name + "\n")
+    elif (known := note.read_text().strip()) != name:
+        raise InputError(
+            f"{folder} was made with {known} and not with {name}; use another folder, "
+            f"or delete {note} if the two are the same model"
+        )
+
+
+def done_path(features: Path, recording: str) -> Path:
+    """Written when all windows of a recording are stored. It holds the hash of the label they came from."""
+    return features / f"{recording}.done"
 
 
 def label_path(folder: Path, recording: Recording) -> Path:

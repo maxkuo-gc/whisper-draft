@@ -56,7 +56,9 @@ def model() -> WhisperForConditionalGeneration:
 @pytest.fixture(scope="session")
 def teacher(model: WhisperForConditionalGeneration) -> Teacher:
     filters = mel_filter_bank(201, 80, 0.0, 8000.0, SAMPLE_RATE, norm="slaney", mel_scale="slaney")
-    return Teacher(model, IDS, filters, lambda tokens: "".join(chr(0x4E00 + token) for token in tokens))
+    return Teacher(
+        "tiny", model, IDS, filters, lambda tokens: "".join(chr(0x4E00 + token) for token in tokens)
+    )
 
 
 @pytest.fixture

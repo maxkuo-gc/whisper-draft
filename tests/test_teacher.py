@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 import torch
@@ -6,7 +7,16 @@ from conftest import EOT, IDS, TIMESTAMPS
 from safetensors.torch import load_file
 
 from whisper_draft.audio import find_recordings
-from whisper_draft.teacher import _Decoded, _Running, is_stuck, middle_layers, next_repeat, read_label
+from whisper_draft.errors import InputError
+from whisper_draft.teacher import (
+    Teacher,
+    _Decoded,
+    _Running,
+    is_stuck,
+    middle_layers,
+    next_repeat,
+    read_label,
+)
 from whisper_draft.whisper import Ids, Rules
 
 
@@ -78,14 +88,14 @@ def test_labels_and_features_belong_together(teacher, write_wav, tmp_path):
     recordings = find_recordings(tmp_path / "audio")
     teacher.label(recordings, tmp_path / "labels", rows=2, log=lambda line: None)
     files = sorted((tmp_path / "labels").glob("*.json"))
-    assert [path.stem for path in files] == ["a__1", "b__2"]
+    assert [path.stem for path in files] == ["a__1.wav", "b__2.wav"]
     before = files[0].stat().st_mtime_ns
     teacher.label(recordings, tmp_path / "labels", rows=2, log=lambda line: None)
     assert files[0].stat().st_mtime_ns == before, "a finished recording is not transcribed again"
     layers = middle_layers(4)
     teacher.features(tmp_path / "labels", tmp_path / "features", layers, rows=2, log=lambda line: None)
     _, windows = read_label(files[0])
-    item = load_file(tmp_path / "features" / "a__1__00000.safetensors")
+    item = load_file(tmp_path / "features" / "a__1.wav__00000.safetensors")
     assert item["tokens"].tolist() == [*windows[0].tokens, EOT]
     assert item["states"].shape == (len(windows[0].tokens) + 1, 1 + len(layers), 32)
     assert item["audio"].shape == (1500, 32)
@@ -121,8 +131,42 @@ def test_ids_come_from_the_generation_config():
     assert ids.start == (101, 102, 104)
     assert (ids.no_speech, ids.timestamps) == (108, 110)
     assert {1, 2, 101, 103, 104, 106, 108} <= set(ids.suppress)
-    with pytest.raises(ValueError, match="not a language code"):
+    with pytest.raises(InputError, match="not a language code"):
         Ids.of(Model(), "xx")
     Model.generation_config.lang_to_id = None
-    with pytest.raises(ValueError, match="English-only"):
+    with pytest.raises(InputError, match="English-only"):
         Ids.of(Model(), "zh")
+    Model.generation_config.no_timestamps_token_id = None
+    with pytest.raises(InputError, match=r"generation_config\.json"):
+        Ids.of(Model(), "zh")
+
+
+def test_labels_of_another_run_are_not_reused(teacher, model, write_wav, tmp_path):
+    write_wav("talks/1.wav", 3)
+    recordings, out = find_recordings(tmp_path / "audio"), tmp_path / "labels"
+    teacher.label(recordings, out, log=lambda line: None)
+    elsewhere = [replace(recordings[0], files=("/elsewhere/talks/1.wav",))]
+    with pytest.raises(InputError, match="rename one of the audio folders"):
+        teacher.label(elsewhere, out)
+    english = Teacher("tiny", model, replace(IDS, start=(101, 103, 104)), teacher.filters, teacher.to_text)
+    with pytest.raises(InputError, match="another --language"):
+        english.label(recordings, out)
+    other = Teacher("other", model, IDS, teacher.filters, teacher.to_text)
+    with pytest.raises(InputError, match="made with tiny and not with other"):
+        other.label(recordings, out)
+
+
+def test_interrupted_features_are_replaced(teacher, write_wav, tmp_path):
+    write_wav("talks/1.wav", 3)
+    labels, out = tmp_path / "labels", tmp_path / "features"
+    teacher.label(find_recordings(tmp_path / "audio"), labels, log=lambda line: None)
+    teacher.features(labels, out, (0,), log=lambda line: None)
+    (first,) = out.glob("*.safetensors")
+    stale = out / "talks__1.wav__00007.safetensors"
+    stale.write_bytes(first.read_bytes())
+    teacher.features(labels, out, (0,), log=lambda line: None)
+    assert stale.exists(), "nothing changed, so nothing is done again"
+    label = labels / "talks__1.wav.json"
+    label.write_text(label.read_text() + "\n")
+    teacher.features(labels, out, (0,), log=lambda line: None)
+    assert list(out.glob("*.safetensors")) == [first]

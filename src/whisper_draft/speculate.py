@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -74,6 +75,8 @@ def _read(
         torch.tensor([tokens], device=device), positions, cache, at, mask[None, None], layers
     )
     logits = teacher.decoder.logits(last[0]) + teacher.rules.suppress
+    if at == 0:
+        logits[-1, list(teacher.ids.begin_suppress)] = -math.inf  # a window does not begin with a blank
     return logits.argmax(-1).tolist(), torch.stack([last[0], *(x[0] for x in middle)], dim=1)
 
 

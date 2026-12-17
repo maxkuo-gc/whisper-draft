@@ -11,13 +11,17 @@ from pathlib import Path
 import torch
 
 from whisper_draft import __version__
+from whisper_draft.errors import InputError
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True)  # show progress at once, also in a log file
-    args.run(args)
+    try:
+        args.run(args)
+    except InputError as error:
+        raise SystemExit(f"error: {error}") from None
 
 
 def _label(args: argparse.Namespace) -> None:
@@ -26,7 +30,7 @@ def _label(args: argparse.Namespace) -> None:
 
     recordings = find_recordings(args.audio, args.join)
     if not recordings:
-        raise SystemExit(f"no audio files below {args.audio}")
+        raise InputError(f"no audio files below {args.audio}")
     Teacher.load(args.model, args.language, args.device).label(recordings, args.out, args.rows)
 
 
@@ -51,13 +55,15 @@ def _evaluate(args: argparse.Namespace) -> None:
     from whisper_draft.data import split_files
     from whisper_draft.evaluate import report
     from whisper_draft.model import Draft
+    from whisper_draft.teacher import claim
 
+    claim(args.features, args.model)
     train_files, held_out = split_files(args.features)
     groups = (
         {"all files": [*train_files, *(f for v in held_out.values() for f in v)]} if args.all else held_out
     )
     if not groups:
-        raise SystemExit("nothing is held out: every corpus has one recording. Use --all for unseen audio.")
+        raise InputError("nothing is held out: every corpus has one recording. Use --all for unseen audio.")
     model = WhisperForConditionalGeneration.from_pretrained(args.model, dtype=torch.float32)
     words = model.get_output_embeddings().weight.detach().to(args.device)
     print(report(Draft.load(args.draft, args.device), words, groups))
@@ -76,6 +82,12 @@ def _try(args: argparse.Namespace) -> None:
     same = sum(a == b for a, b in zip(plain.tokens, fast.tokens, strict=True))
     print(f"windows with identical tokens: {same} of {len(plain.tokens)}")
     print("\n".join(teacher.to_text(tokens).strip() for tokens in fast.tokens))
+
+
+def _positive(text: str) -> int:
+    if (value := int(text)) < 1:
+        raise argparse.ArgumentTypeError("has to be 1 or more")
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -97,21 +109,21 @@ def _parser() -> argparse.ArgumentParser:
     label.add_argument("--out", type=Path, required=True)
     label.add_argument("--language", required=True, help="a Whisper language code such as zh or en")
     label.add_argument("--join", type=float, default=0.0, metavar="MINUTES", help="join short clips")
-    label.add_argument("--rows", type=int, default=8, help="recordings to transcribe side by side")
+    label.add_argument("--rows", type=_positive, default=8, help="recordings to transcribe side by side")
 
     features = add("features", _features, "2. Store Whisper's states for every window.")
     features.add_argument("--labels", type=Path, required=True)
     features.add_argument(
         "--out", type=Path, required=True, help="needs about 6 MB per window for a large model"
     )
-    features.add_argument("--rows", type=int, default=4)
+    features.add_argument("--rows", type=_positive, default=4)
 
     train = add("train", _train, "3. Train the draft model.")
     train.add_argument("--features", type=Path, required=True)
     train.add_argument("--out", type=Path, required=True)
-    train.add_argument("--epochs", type=int, default=10)
-    train.add_argument("--batch-size", type=int, default=6)
-    train.add_argument("--guesses", type=int, default=5)
+    train.add_argument("--epochs", type=_positive, default=10)
+    train.add_argument("--batch-size", type=_positive, default=6)
+    train.add_argument("--guesses", type=_positive, default=5)
     train.add_argument("--seed", type=int, default=0)
 
     evaluate = add("evaluate", _evaluate, "4. Count how many tokens Whisper advances per round.")
@@ -125,5 +137,5 @@ def _parser() -> argparse.ArgumentParser:
     attempt.add_argument("audio", type=Path)
     attempt.add_argument("--draft", type=Path, required=True)
     attempt.add_argument("--language", required=True)
-    attempt.add_argument("--guesses", type=int, default=2)
+    attempt.add_argument("--guesses", type=_positive, default=2)
     return parser

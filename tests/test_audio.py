@@ -4,6 +4,7 @@ import torch
 from transformers import WhisperFeatureExtractor
 
 from whisper_draft.audio import SAMPLE_RATE, WINDOW_FRAMES, cut_windows, find_recordings, log_mel
+from whisper_draft.errors import InputError
 
 
 def test_log_mel_matches_the_feature_extractor():
@@ -30,9 +31,11 @@ def test_recordings_keep_their_corpus_and_clips_are_joined(write_wav, tmp_path):
     for index in range(5):
         write_wav(f"clips/speaker/{index}.wav", 20)
     found = {recording.name: recording for recording in find_recordings(tmp_path / "audio", join_minutes=1)}
-    assert found["meetings__a"].corpus == "meetings"
+    assert found["meetings__a.wav"].corpus == "meetings"
     joined = [recording for name, recording in found.items() if "joined" in name]
-    assert [len(recording.files) for recording in joined] == [2, 2, 1]
+    assert [len(recording.files) for recording in joined] == [2, 3], (
+        "a short rest joins the recording before it"
+    )
     assert {recording.corpus for recording in joined} == {"clips"}
     assert len(joined[0].read()) == pytest.approx(2 * 20.3 * SAMPLE_RATE, abs=2)
 
@@ -48,3 +51,18 @@ def test_linked_folders_are_searched(write_wav, tmp_path):
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "linked").symlink_to(tmp_path / "audio" / "talks")
     assert [recording.corpus for recording in find_recordings(tmp_path / "other")] == ["linked"]
+
+
+def test_files_that_are_not_audio_are_skipped(write_wav, tmp_path):
+    write_wav("talks/1.wav", 2)
+    (tmp_path / "audio" / "talks" / "._1.wav").write_bytes(b"macOS metadata")
+    (tmp_path / "audio" / "talks" / "broken.wav").write_bytes(b"not audio")
+    with pytest.warns(UserWarning, match=r"broken\.wav"):
+        assert [recording.name for recording in find_recordings(tmp_path / "audio")] == ["talks__1.wav"]
+
+
+def test_two_recordings_cannot_share_a_name(write_wav, tmp_path):
+    write_wav("talks/1.wav", 2)
+    write_wav("talks__1.wav", 2)
+    with pytest.raises(InputError, match="rename one"):
+        find_recordings(tmp_path / "audio")

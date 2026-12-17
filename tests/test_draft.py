@@ -35,6 +35,7 @@ def features(tmp_path):
                     "states": torch.randn(n + 1, 4, 32).half(),
                     "tokens": torch.tensor([*range(first, first + n), EOT]),
                 }
+                (folder / f"{corpus}{recording}.done").touch()
                 name = f"{corpus}{recording}__{index:05d}.safetensors"
                 save_file(
                     item, folder / name, metadata={"corpus": corpus, "recording": f"{corpus}{recording}"}
@@ -81,6 +82,12 @@ def test_the_held_out_recording_is_not_trained_on(features):
         "a": {"a2"},
         "b": {"b2"},
     }
+
+
+def test_recordings_that_are_not_finished_are_left_out(features):
+    (features / "a0.done").unlink()
+    files, _ = split_files(features)
+    assert {path.name[:2] for path in files} == {"a1", "b0", "b1"}
 
 
 def test_rounds_needed():

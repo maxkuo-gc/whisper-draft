@@ -47,7 +47,7 @@ whisper-draft try test.wav --model $MODEL --draft my-draft --language zh
 
 1. **label**：讓 Whisper 把錄音從頭轉到尾。
 2. **features**：存下草稿模型看得到的東西，包括編碼器的輸出，以及解碼器在每個 token 的四份狀態。
-3. **train**：訓練草稿模型。Whisper 不會被改動，也不用載入記憶體。
+3. **train**：訓練草稿模型。Whisper 不會被改動，也不佔顯示記憶體。
 4. **evaluate**：每種來源留一段沒有拿來訓練的錄音，算 Whisper 每輪平均前進幾個 token。
 5. **try**：實際解碼，量時間。
 
@@ -64,9 +64,11 @@ Whisper 每確定一個 token，草稿模型會拿到四樣東西：解碼器在
 `train` 會寫出 `model.safetensors` 和 `config.json`。在 Apple Silicon 上，用 [MLX 版](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft-mlx)的 `draft.py` 來載入，同一個檔案改名成 `weights.safetensors` 就能讀。
 
 ```python
+import torch
 from whisper_draft.model import Draft
 
 draft = Draft.load("my-draft", "cuda", torch.float16)
+words = whisper.get_output_embeddings().weight  # whisper：你的 WhisperForConditionalGeneration
 audio = draft.encode_audio(encoder_output)  # 每個 30 秒的窗一次
 guesses = draft.guess(states, token, 2, audio, words)  # 每輪一次
 ```

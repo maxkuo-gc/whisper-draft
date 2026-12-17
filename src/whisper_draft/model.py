@@ -36,6 +36,11 @@ class DraftConfig:
     base_model: str = ""
 
 
+def public_name(model: str) -> str:
+    """What to call a model in files that may be published: never the path of a local folder."""
+    return Path(model).resolve().name if Path(model).is_dir() else model
+
+
 class Block(nn.Module):
     """Cross-attention to the audio, then a feed-forward layer. No self-attention, so there is no cache."""
 
@@ -164,7 +169,8 @@ class Draft(nn.Module):
         (folder / "config.json").write_text(json.dumps(content, indent=2) + "\n")
 
     @classmethod
-    def load(cls, folder: Path, device: str = "cpu", dtype: torch.dtype = torch.float32) -> Draft:
+    def load(cls, folder: str | Path, device: str = "cpu", dtype: torch.dtype = torch.float32) -> Draft:
+        folder = Path(folder)
         content = json.loads((folder / "config.json").read_text())
         known = {name: content[name] for name in DraftConfig.__dataclass_fields__ if name in content}
         known["decoder_layers"] = tuple(known["decoder_layers"])

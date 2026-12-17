@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import os
+import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,8 @@ import soundfile as sf
 import soxr
 import torch
 import torch.nn.functional as F
+
+from whisper_draft.errors import InputError
 
 SAMPLE_RATE = 16_000
 HOP = 160
@@ -54,40 +58,53 @@ def read_audio(path: Path) -> Samples:
 
 
 def find_recordings(root: Path, join_minutes: float = 0.0, gap: float = 0.3) -> list[Recording]:
-    """List every audio file below root.
+    """List every audio file below root. Hidden files are ignored and unreadable ones skipped with a warning.
 
     Args:
         join_minutes: Join the clips of each folder, in name order, into recordings of about this length.
             A draft model for long recordings should see windows full of speech, which short clips never give.
     """
+    root = root.absolute()  # the paths end up in the labels, which may be read from another folder
     # Path.rglob does not enter linked folders, and corpora are often linked instead of copied.
     walk = os.walk(root, followlinks=True)
-    files = sorted(Path(folder, name) for folder, _, names in walk for name in names)
-    files = [path for path in files if path.suffix.lower() in SUFFIXES]
     found: list[Recording] = []
-    clips: dict[Path, list[Path]] = {}
-    for path in files:
-        if join_minutes and sf.info(path).duration < CLIP_SECONDS:
-            clips.setdefault(path.parent, []).append(path)
+    clips: dict[Path, list[tuple[Path, float]]] = {}
+    for path in sorted(Path(folder, name) for folder, _, names in walk for name in names):
+        if path.suffix.lower() not in SUFFIXES or path.name.startswith("."):
+            continue
+        try:
+            seconds = sf.info(path).duration
+        except sf.LibsndfileError:
+            warnings.warn(f"skipped, not readable as audio: {path}", stacklevel=2)
+            continue
+        if join_minutes and seconds < CLIP_SECONDS:
+            clips.setdefault(path.parent, []).append((path, seconds + gap))
         else:
-            found.append(Recording(_name(root, path.with_suffix("")), _corpus(root, path), (str(path),)))
+            found.append(Recording(_name(root, path), _corpus(root, path), (str(path),)))
     for folder, paths in clips.items():
-        for index, group in enumerate(_pack(paths, join_minutes * 60, gap)):
+        for index, group in enumerate(_pack(paths, join_minutes * 60)):
             name = f"{_name(root, folder)}__joined_{index:04d}"
-            found.append(Recording(name, _corpus(root, paths[0]), tuple(map(str, group)), gap))
-    return sorted(found, key=lambda recording: recording.name)
+            found.append(Recording(name, _corpus(root, paths[0][0]), tuple(map(str, group)), gap))
+    found.sort(key=lambda recording: recording.name)
+    for one, two in itertools.pairwise(found):
+        if one.name == two.name:
+            raise InputError(f"{one.files[0]} and {two.files[0]} would both be called {one.name}; rename one")
+    return found
 
 
-def _pack(paths: Iterable[Path], limit: float, gap: float) -> list[list[Path]]:
+def _pack(paths: Iterable[tuple[Path, float]], limit: float) -> list[list[Path]]:
+    """Fill groups up to the limit. A short rest joins the group before it."""
     groups: list[list[Path]] = [[]]
-    seconds = 0.0
-    for path in paths:
-        duration = sf.info(path).duration + gap
-        if groups[-1] and seconds + duration > limit:
+    filled = 0.0
+    for path, seconds in paths:
+        if groups[-1] and filled + seconds > limit:
             groups.append([])
-            seconds = 0.0
+            filled = 0.0
         groups[-1].append(path)
-        seconds += duration
+        filled += seconds
+    if len(groups) > 1 and filled < limit / 2:
+        rest = groups.pop()
+        groups[-1] += rest
     return groups
 
 

@@ -7,11 +7,11 @@
 | Audio | 91 hours, 11,039 training windows of up to 30 seconds |
 | `label` | about 70x real time, 5.4 GB of GPU memory with 8 recordings side by side |
 | `features` | 5 windows per second, 66 GB of disk space (6 MB per window) |
-| `train` | 18,398 steps (10 epochs, batch size 6), 2.5 hours, 3.6 GB of GPU memory |
+| `train` | about 18,400 steps (10 epochs, batch size 6), 2.5 hours, 3.6 GB of GPU memory and, for a moment, 6 GB of main memory |
 
 All on one NVIDIA GeForce RTX 3060 Ti with 8 GB. Put `features` on an SSD: every training step reads 35 MB.
 
-`label` and `features` skip recordings that are done, so an interrupted run can be started again with the same command. `train` starts from the beginning.
+`label` and `features` skip recordings that are done, so an interrupted run can be started again with the same command. They stop with a message when a folder was made with another model, another language or other audio. `train` starts from the beginning.
 
 Check the setup first. With 3.3 hours of audio and `--epochs 4`, all five steps took 10 minutes. The loss went from 7.4 at step 100 to 6.1 at step 200, as in the full run. Such a short run shows only that everything works: the draft model reached 1.06 to 1.24 tokens per round, which is of no use yet.
 
@@ -19,13 +19,16 @@ Check the setup first. With 3.3 hours of audio and `--epochs 4`, all five steps 
 
 * **No transcripts are needed, and human transcripts would not help.** The draft model has to predict what Whisper writes, including its mistakes.
 * **Use the kind of audio you will transcribe, in every language you need.** Our first version had 48 hours of Mandarin and 2 hours of English. With 41 more hours of English and more epochs, the tokens per round on held-out English rose by 19 to 27% with 2 guesses, and on Mandarin meetings by 3 to 6%.
-* **One subfolder per corpus.** The last recording of each is held out, and `evaluate` reports every corpus on its own line. A corpus with a single recording is only trained on.
+* **One subfolder per corpus.** The last recording of each is held out, and `evaluate` reports up to 40 of its windows on one line per corpus. A corpus with a single recording is only trained on.
 * **Join short clips with `--join 15`.** This puts the clips of a folder, in name order, into recordings of about 15 minutes. A clip of 5 seconds would fill one sixth of a window, and real recordings do not look like that. Files of 30 seconds or more are never joined.
-* **More than one language:** `--language` is what Whisper is told, so use the value you will use when transcribing. To use different values, run `label` once per language with separate `--audio` folders and the same `--out`.
+* **More than one language:** `--language` is what Whisper is told, so use the value you will use when transcribing. To use different values, run `label` once per language with separate `--audio` folders and the same `--out`. Give the corpora different names, for example `audio-zh/meetings-zh/` and `audio-en/meetings-en/`.
+* Hidden files and files that cannot be read are skipped.
 * Files with several channels are averaged into one.
 * Check the licenses. Three corpora of the released model are CC BY-SA 4.0, so its weights are too.
 
 ## What we learned
+
+`evaluate` counts the average number of tokens Whisper advances per round; without a draft model this is 1. It leaves out the round that reads the prompt, so it shows a few percent more than `try`.
 
 Average tokens per round with 5 guesses on four Mandarin meetings that were not trained on. The rows above the last one saw the same 50 hours of audio for 4 epochs, and each design was trained once.
 

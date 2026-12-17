@@ -15,9 +15,10 @@ import torch.nn.functional as F
 from transformers import WhisperForConditionalGeneration
 
 from whisper_draft.data import IGNORE, Batch, load_batch, split_files
+from whisper_draft.errors import InputError
 from whisper_draft.evaluate import report
-from whisper_draft.model import Draft, DraftConfig
-from whisper_draft.teacher import middle_layers
+from whisper_draft.model import Draft, DraftConfig, public_name
+from whisper_draft.teacher import claim, middle_layers
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class TrainConfig:
     """The defaults trained Breeze-ASR-25-draft.
 
     Args:
+        warmup_steps: At most a tenth of all steps, so that a short run also reaches the full learning rate.
         guesses: Tokens to guess in a row. Train more than you will use; the first guesses do not suffer.
         decay: The loss of each further guess counts this much of the one before.
     """
@@ -50,8 +52,7 @@ def new_draft(base_model: str, blocks: int, guesses: int) -> tuple[Draft, torch.
         n_layer=blocks,
         decoder_layers=middle_layers(model.config.decoder_layers),
         trained_guess_length=guesses,
-        # config.json is meant to be published, so it does not get the path of a local folder.
-        base_model=Path(base_model).name if Path(base_model).is_dir() else base_model,
+        base_model=public_name(base_model),
     )
     draft = Draft(config)
     draft.start_from(model.model.decoder.layers)
@@ -80,9 +81,13 @@ def train(
 ) -> Draft:
     random.seed(config.seed)
     torch.manual_seed(config.seed)
+    claim(features, base_model)
     files, held_out = split_files(features)
     if len(files) < config.batch_size:
-        raise ValueError(f"{features} has {len(files)} training windows; run `whisper-draft features` first")
+        raise InputError(
+            f"{features} has only {len(files)} windows to train on; the last recording of each corpus is "
+            "held out. Add recordings or lower the batch size."
+        )
     draft, words = new_draft(base_model, config.blocks, config.guesses)
     draft, words = draft.to(device), words.to(device)
     steps = config.epochs * (len(files) // config.batch_size)
@@ -90,13 +95,15 @@ def train(
         draft.parameters(), config.learning_rate, betas=(0.9, 0.98), weight_decay=0.01
     )
 
+    warmup = min(config.warmup_steps, max(1, steps // 10))
+
     def rate(step: int) -> float:
         decay = 0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(1.0, step / steps)))
-        return min(1.0, (step + 1) / config.warmup_steps) * decay
+        return min(1.0, (step + 1) / warmup) * decay
 
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, rate)
     log(f"{len(files)} windows, {steps} steps, held out: { {name: len(v) for name, v in held_out.items()} }")
-    begin, recent = time.monotonic(), 0.0
+    begin, recent = time.monotonic(), list[float]()
     for step, batch in enumerate(_batches(files, config), start=1):
         with torch.autocast(torch.device(device).type, torch.bfloat16):
             loss = loss_of(draft, batch.to(device), words, config.decay)
@@ -105,12 +112,11 @@ def train(
         optimizer.step()
         schedule.step()
         optimizer.zero_grad(set_to_none=True)
-        recent += loss.item()
-        if step % config.log_every == 0:
-            log(
-                f"step {step}/{steps}  loss {recent / config.log_every:.3f}  {time.monotonic() - begin:.0f} s"
-            )
-            recent = 0.0
+        recent.append(loss.item())
+        if step % config.log_every == 0 or step == steps:
+            mean = sum(recent) / len(recent)
+            log(f"step {step}/{steps}  loss {mean:.3f}  {time.monotonic() - begin:.0f} s")
+            recent.clear()
     draft.eval()
     draft.save(out)
     if held_out:
