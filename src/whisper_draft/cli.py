@@ -76,7 +76,7 @@ def _try(args: argparse.Namespace) -> None:
 
     teacher = Teacher.load(args.model, args.language, args.device)
     draft = Draft.load(args.draft, args.device, teacher.dtype)
-    plain, fast = compare(teacher, draft, args.audio, args.guesses)
+    plain, fast = compare(teacher, draft, args.audio, args.guesses or draft.config.trained_guess_length)
     for name, result in (("without draft", plain), ("with draft", fast)):
         print(f"{name:>13}: {result.seconds:6.2f} s, {result.tokens_per_round:.2f} tokens per round")
     same = sum(a == b for a, b in zip(plain.tokens, fast.tokens, strict=True))
@@ -137,5 +137,5 @@ def _parser() -> argparse.ArgumentParser:
     attempt.add_argument("audio", type=Path)
     attempt.add_argument("--draft", type=Path, required=True)
     attempt.add_argument("--language", required=True)
-    attempt.add_argument("--guesses", type=_positive, default=2)
+    attempt.add_argument("--guesses", type=_positive, help="per round; as many as in training by default")
     return parser

@@ -13,7 +13,19 @@ All on one NVIDIA GeForce RTX 3060 Ti with 8 GB. Put `features` on an SSD: every
 
 `label` and `features` skip recordings that are done, so an interrupted run can be started again with the same command. They stop with a message when a folder was made with another model, another language or other audio. `train` starts from the beginning.
 
-Check the setup first. With 3.3 hours of audio and `--epochs 4`, all five steps took 10 minutes. The loss went from 7.4 at step 100 to 6.1 at step 200, as in the full run. Such a short run shows only that everything works: the draft model reached 1.06 to 1.24 tokens per round, which is of no use yet.
+Check the setup first. With 3.3 hours of audio and `--epochs 4`, all five steps took about 10 minutes. The loss went from 6.5 over the first 100 steps to 4.7 over the second 100. Such a short run shows only that everything works: the draft model is of no use yet, as the table shows.
+
+## How much audio you need
+
+Tokens per round on the same two recordings, an AISHELL-4 meeting and a VoxPopuli recording, which none of the runs was trained on. The smaller runs used part of the audio of the released model.
+
+| Audio | Steps | Training time | Mandarin meeting, 1 / 2 / 5 guesses | English speeches, 1 / 2 / 5 guesses |
+|---|---|---|---|---|
+| 3.3 hours, 4 epochs | 208 | 1 minute | 1.14 / 1.15 / 1.15 | 1.41 / 1.48 / 1.50 |
+| 29 hours, 10 epochs | 5,860 | 33 minutes | 1.69 / 2.13 / 2.88 | 1.86 / 2.61 / 4.25 |
+| 91 hours, 10 epochs (released model) | 18,400 | 2.5 hours | 1.82 / 2.47 / 3.77 | 1.89 / 2.66 / 4.49 |
+
+The second run already made decoding about twice as fast with 2 guesses. It had 8 hours of meetings where the released model had 17. If you care about one kind of audio, get more of that kind.
 
 ## Your data
 
@@ -44,7 +56,7 @@ Average tokens per round with 5 guesses on four Mandarin meetings that were not 
 
 * **Reading the middle of the decoder helps, and three layers are enough.** They cost nothing at run time, because Whisper computes them anyway.
 * **Train longer before you make it bigger.** A third block gained 2 to 4% and makes every guess slower. Ten epochs instead of four gained about the same with no cost at run time.
-* **Use fewer guesses than you train.** More guesses mean more tokens per round, but every guess costs time in the draft model and in Whisper. With one window at a time on an RTX 3060 Ti, 2 and 3 guesses were about equally fast and 1 was slower. With two windows at a time on Apple Silicon, 1 was the best. Measure yours with `whisper-draft try --guesses`.
+* **Measure how many guesses to use.** More guesses mean more tokens per round, but every guess costs time in the draft model and in Whisper. With one window at a time on an RTX 3060 Ti, each further guess helped up to 5, and the step from 4 to 5 was small. With two windows at a time on Apple Silicon, 1 was the best. `whisper-draft try --guesses` measures it.
 * **Timestamps are hard to guess.** They come in steps of 0.02 seconds. In our first version the first guess was right for 71 to 83% of the text tokens and for 46 to 56% of the timestamps.
 
 ## How close is this to the released model?

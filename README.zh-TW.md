@@ -2,22 +2,24 @@
 
 幫 Whisper 模型訓練一個小幫手，讓它寫字變快。小幫手（draft model，草稿模型）先猜接下來幾個字，Whisper 一次檢查完，只留下它同意的，所以每個字還是由 Whisper 決定。這個做法叫推測解碼（speculative decoding）。
 
-[Breeze-ASR-25-draft](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft) 的完整訓練方法就在這裡，它讓 [Breeze-ASR-25](https://huggingface.co/MediaTek-Research/Breeze-ASR-25) 的解碼快 1.6 到 1.9 倍。訓練不需要逐字稿，草稿模型學的是 Whisper 自己寫出來的內容。
+[Breeze-ASR-25-draft](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft) 的完整訓練方法就在這裡，它讓 [Breeze-ASR-25](https://huggingface.co/MediaTek-Research/Breeze-ASR-25) 在 RTX 3060 Ti 上的解碼快 2.7 到 3.5 倍。訓練不需要逐字稿，草稿模型學的是 Whisper 自己寫出來的內容。
 
 [English](README.md) · [訓練說明（英文）](docs/training.md) · [訓練好的模型，PyTorch](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft) · [訓練好的模型，MLX](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft-mlx)
 
 ## 成績
 
-下面是 Breeze-ASR-25 在 NVIDIA GeForce RTX 3060 Ti 上的解碼時間。每輪猜 2 個，一次處理一個 30 秒的窗，每段錄音 3 分鐘。編碼器的時間沒有算進去，有沒有草稿模型都一樣。
+下面是 Breeze-ASR-25 在 NVIDIA GeForce RTX 3060 Ti 上的解碼時間（float16），用 `whisper-draft try` 量，每段錄音 3 分鐘，都沒有拿來訓練，每個數字是三次以上的中位數。編碼器的時間沒有算進去，有沒有草稿模型都一樣。
 
-| 錄音 | 不用 | 使用 | 加速 |
+| 錄音 | 不用 | 每輪猜 2 個 | 每輪猜 5 個 |
 |---|---|---|---|
-| 中文會議，遠距離收音 | 9.38 秒 | 5.56 秒 | 1.69 倍 |
-| 立法院質詢 | 11.83 秒 | 7.46 秒 | 1.59 倍 |
-| 英文議會演講 | 9.35 秒 | 4.90 秒 | 1.91 倍 |
-| 英文法說會 | 8.64 秒 | 4.63 秒 | 1.87 倍 |
+| 中文會議，遠距離收音 | 8.5 秒 | 4.1 秒，2.1 倍 | 3.1 秒，**2.7 倍** |
+| 立法院質詢 | 10.6 秒 | 4.7 秒，2.3 倍 | 3.4 秒，**3.1 倍** |
+| 英文議會演講 | 8.2 秒 | 3.4 秒，2.4 倍 | 2.3 秒，**3.5 倍** |
+| 英文法說會 | 7.6 秒 | 3.3 秒，2.3 倍 | 2.2 秒，**3.4 倍** |
 
-24 個窗裡有 23 個的文字完全相同，剩下那個差一個 token。原因是一次讀好幾個字時，float16 的捨入會有一點不同，分數幾乎一樣的兩個字可能互換。更多數據在[模型頁](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft)。
+360 個窗的文字全部相同，但這不是保證。一次讀好幾個字時，float16 的捨入會有一點不同，分數幾乎一樣的兩個字可能互換。
+
+這些數字是一次只處理一個 30 秒的窗、用一般的 PyTorch 跑的，多檢查幾個 token 幾乎不花時間。換成更快的引擎，或是一次處理很多窗，好處會變小：在 Apple Silicon 上，每輪猜 2 個是快 1.6 到 1.9 倍。[模型頁](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft)在同一張顯示卡上也是寫 1.6 到 1.9 倍，因為那裡的範例程式解碼迴圈比較慢。
 
 ## 試用
 
@@ -70,7 +72,7 @@ from whisper_draft.model import Draft
 draft = Draft.load("my-draft", "cuda", torch.float16)
 words = whisper.get_output_embeddings().weight  # whisper：你的 WhisperForConditionalGeneration
 audio = draft.encode_audio(encoder_output)  # 每個 30 秒的窗一次
-guesses = draft.guess(states, token, 2, audio, words)  # 每輪一次
+guesses = draft.guess(states, token, 5, audio, words)  # 每輪一次
 ```
 
 [speculate.py](src/whisper_draft/speculate.py) 的 `decode_window` 是完整的解碼迴圈，只有 35 行左右，可以從它改起。
@@ -79,7 +81,7 @@ guesses = draft.guess(states, token, 2, audio, words)  # 每輪一次
 
 * 草稿模型只能配訓練時用的那一個 Whisper。微調過的 Whisper 要自己再訓練一個。
 * transformers 的 `assistant_model` 不能直接用它，vLLM 也還不支援編碼器加解碼器這類模型的推測解碼（2026 年 12 月），要自己寫解碼迴圈來呼叫。
-* 同時解碼好幾個窗時，加速會變小，因為多檢查的 token 比較花時間。一次兩個窗時，我們改成每輪猜 1 個。
+* 同時解碼好幾個窗時，加速會變小，因為多檢查的 token 比較花時間。在 Apple Silicon 上一次處理兩個窗時，每輪猜 1 個最快。
 * 解碼器大的模型才划算。Breeze-ASR-25 的解碼器有 32 層，多跑兩個小區塊不算什麼。小型的 Whisper，或解碼器只有 4 層的 large-v3-turbo，大概不會變快。
 * 只支援每次選分數最高的字（greedy），也只支援多語言的 Whisper。
 * `try` 是用來量速度的，不是轉錄工具：它固定每 30 秒切一刀，也不寫時間戳。
