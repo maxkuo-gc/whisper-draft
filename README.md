@@ -10,7 +10,7 @@ This repository contains the complete training recipe of [Breeze-ASR-25-draft](h
 
 [![Breeze-ASR-25 on an RTX 3060 Ti, without and with the draft model](docs/media/rtx3060ti-k5.gif)](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4)
 
-Ten minutes of a six-person meeting (AISHELL-4 test set, not used for training), replayed in real time: 26.0 s without the draft model, 10.7 s with 5 guesses per round, and identical output in all 20 windows. The card used 0.96 Wh and 0.46 Wh. These times include the audio encoder; the [video](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4) has the details.
+Ten minutes of a four-person meeting from AliMeeting, a corpus not used for training, replayed in real time: 35.6 s without the draft model and 16.0 s with 5 guesses per round. 18 of the 20 windows gave identical output; in the other two, one to three characters differ, because float16 rounding can swap two almost tied tokens. The card used 1.29 Wh and 0.67 Wh. These times include the audio encoder; the [video](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4) has the details.
 
 Decoding time of Breeze-ASR-25 on an NVIDIA GeForce RTX 3060 Ti in float16, measured with `whisper-draft try` on 3-minute clips. The clips were not used for training. Each number is the median of three or more runs. The audio encoder takes the same time with and without a draft model and is not included.
 
@@ -92,4 +92,4 @@ guesses = draft.guess(states, token, 5, audio, words)  # once per round
 
 ## License
 
-The code is [Apache-2.0](LICENSE); parts of it follow [openai/whisper](https://github.com/openai/whisper), see [NOTICE](NOTICE). The weights of Breeze-ASR-25-draft are CC BY-SA 4.0, and so is the demo, which shows transcripts of AISHELL-4 audio. If you train your own, check the licenses of your audio and of your Whisper checkpoint.
+The code is [Apache-2.0](LICENSE); parts of it follow [openai/whisper](https://github.com/openai/whisper), see [NOTICE](NOTICE). The weights of Breeze-ASR-25-draft are CC BY-SA 4.0, and so is the demo, which shows transcripts of AliMeeting audio. If you train your own, check the licenses of your audio and of your Whisper checkpoint.

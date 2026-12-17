@@ -10,7 +10,7 @@
 
 [![Breeze-ASR-25 在 RTX 3060 Ti 上，不用與使用草稿模型](docs/media/rtx3060ti-k5.gif)](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4)
 
-上面是一場 10 分鐘的六人會議（AISHELL-4 測試集，沒有拿來訓練），照實際時間重播：不用草稿模型 26.0 秒，每輪猜 5 個 10.7 秒，20 個窗的輸出完全相同，顯示卡用電 0.96 和 0.46 瓦時。這裡的時間含編碼器，細節見[影片](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4)。
+上面是一場 10 分鐘的四人會議（AliMeeting，訓練完全沒用過這個語料），照實際時間重播：不用草稿模型 35.6 秒，每輪猜 5 個 16.0 秒。20 個窗有 18 個輸出完全相同，另外 2 個差 1～3 個字，原因是 float16 的捨入會讓分數幾乎一樣的兩個字互換。顯示卡用電 1.29 和 0.67 瓦時。這裡的時間含編碼器，細節見[影片](https://huggingface.co/Maxkuo/Breeze-ASR-25-draft/blob/main/demo-rtx3060ti-k5.mp4)。
 
 下面是 Breeze-ASR-25 在 NVIDIA GeForce RTX 3060 Ti 上的解碼時間（float16），用 `whisper-draft try` 量，每段錄音 3 分鐘，都沒有拿來訓練，每個數字是三次以上的中位數。編碼器的時間沒有算進去，有沒有草稿模型都一樣。
 
@@ -92,4 +92,4 @@ guesses = draft.guess(states, token, 5, audio, words)  # 每輪一次
 
 ## 授權
 
-程式碼是 [Apache-2.0](LICENSE)，其中一部分照 [openai/whisper](https://github.com/openai/whisper) 的做法寫，見 [NOTICE](NOTICE)。Breeze-ASR-25-draft 的權重是 CC BY-SA 4.0。示範動畫裡有 AISHELL-4 錄音的轉錄文字，所以也是 CC BY-SA 4.0。自己訓練時，請先確認錄音和 Whisper 模型的授權。
+程式碼是 [Apache-2.0](LICENSE)，其中一部分照 [openai/whisper](https://github.com/openai/whisper) 的做法寫，見 [NOTICE](NOTICE)。Breeze-ASR-25-draft 的權重是 CC BY-SA 4.0。示範動畫裡有 AliMeeting 錄音的轉錄文字，所以也是 CC BY-SA 4.0。自己訓練時，請先確認錄音和 Whisper 模型的授權。
